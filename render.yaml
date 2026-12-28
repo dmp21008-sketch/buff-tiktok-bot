@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: buff-tiktok-bot
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: SOLVER_KEY
+        sync: false
+      - key: DATA_DIR
+        value: /data
+      - key: PYTHON_VERSION
+        value: 3.11.9
+    disk:
+      name: botdata
+      mountPath: /data
+      sizeGB: 1
