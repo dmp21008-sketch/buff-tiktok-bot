@@ -434,11 +434,95 @@ def kb_service():
     ]
 
 def kb_solver():
-    return [
-        [{"text": "➕ Thêm key", "callback_data": "solver_add"}],
-        [{"text": "✏️ Đổi key", "callback_data": "solver_set"}, {"text": "🔁 Key kế", "callback_data": "solver_next"}],
-        [{"text": "🔙 Quay lại", "callback_data": "main"}],
-    ]
+    ks = _solver_keys()
+    cur = state.get("solver_key") or ""
+    kb = []
+    for i, k in enumerate(ks[:10]):
+        nhãn = " 👉" if k == cur else ""
+        kb.append([{"text": f"🗑 {i+1}. {_mask_key(k)}{nhãn}", "callback_data": f"key_del:{i}"}])
+    kb.append([{"text": "➕ Thêm key", "callback_data": "solver_add"}])
+    kb.append([{"text": "✏️ Đổi key", "callback_data": "solver_set"}, {"text": "🔁 Key kế", "callback_data": "solver_next"}])
+    kb.append([{"text": "🗑 Xoá lẻ key (nhập số/key)", "callback_data": "key_del_manual"}])
+    kb.append([{"text": "🔙 Quay lại", "callback_data": "main"}])
+    return kb
+
+# ---------- XOÁ LẺ TARGET / KEY (thêm mới, không đổi logic cũ) ----------
+def targets_screen_text():
+    t = state["targets"]
+    txt = f"📋 <b>Targets ({len(t)})</b>\n\n" + ("\n".join(f"{i+1}. {x}" for i, x in enumerate(t[:20])) or "(trống)")
+    if len(t) > 20: txt += f"\n... +{len(t)-20}"
+    return txt
+
+def kb_targets():
+    t = state["targets"]
+    kb = []
+    for i, x in enumerate(t[:20]):
+        kb.append([{"text": f"🗑 {i+1}. {str(x)[:34]}", "callback_data": f"tgt_del:{i}"}])
+    kb.append([{"text": "➕ Thêm", "callback_data": "tgt_add"}, {"text": "🗑 Xoá hết", "callback_data": "tgt_clear"}])
+    kb.append([{"text": "🗑 Xoá lẻ (nhập tên)", "callback_data": "tgt_del_manual"}, {"text": "🔙 Quay lại", "callback_data": "main"}])
+    return kb
+
+def _match_target(target, nhập):
+    t = str(target or "").strip()
+    q = str(nhập or "").strip()
+    if not t or not q: return False
+    if t == q or t.lower() == q.lower(): return True
+    v_t = _làm_sạch(t, "video")
+    là_video_t = ("/video/" in t) or t.isdigit()
+    if "/video/" in q or (q.isdigit() and là_video_t and len(q) >= 6):
+        v_q = _làm_sạch(q, "video")
+        return bool(v_q and v_t and v_q == v_t and là_video_t)
+    if là_video_t: return False
+    u_q = _làm_sạch(q, "user").lower()
+    u_t = _làm_sạch(t, "user").lower()
+    return bool(u_q and u_t and u_q == u_t)
+
+def xoá_target(text):
+    """Xoá các target khớp text (mỗi dòng / dấu phẩy 1 target). Trả về (đã xoá, không khớp)."""
+    phần = [p.strip() for p in re.split(r"[\n,;]+", text) if p.strip()]
+    if not phần: return [], []
+    đã, giữ, dùng = [], [], [False] * len(phần)
+    for x in state["targets"]:
+        hit = False
+        for i, p in enumerate(phần):
+            if _match_target(x, p):
+                hit = True; dùng[i] = True; break
+        if hit: đã.append(x)
+        else: giữ.append(x)
+    không = [p for i, p in enumerate(phần) if not dùng[i]]
+    if đã:
+        state["targets"] = giữ
+        for x in đã:
+            state["next_at"].pop(x, None)
+        save_state()
+    return đã, không
+
+def xoá_key_solver(text):
+    """Xoá key theo số thứ tự (1-based), key đầy đủ hoặc tiền tố (>=6 ký tự). Trả về (đã xoá, không tìm)."""
+    with key_lock:
+        ks = _solver_keys()
+        dead = _key_dead()
+        phần = [p.strip() for p in re.split(r"[\s,;]+", text) if p.strip()]
+        chọn, không = [], []
+        for p in phần:
+            k = None
+            if p.isdigit() and 1 <= int(p) <= len(ks):
+                k = ks[int(p) - 1]
+            elif p in ks:
+                k = p
+            else:
+                khớp = [x for x in ks if x.startswith(p) and len(p) >= 6]
+                if len(khớp) == 1: k = khớp[0]
+            if k is None: không.append(p)
+            elif k not in chọn: chọn.append(k)
+        for k in chọn:
+            if k in ks: ks.remove(k)
+            dead.pop(k, None)
+        if state.get("solver_key") in chọn:
+            còn = [x for x in ks if x not in dead]
+            state["solver_key"] = còn[0] if còn else (ks[0] if ks else "")
+        save_state()
+    return chọn, không
 
 def solver_screen_text(ok, res):
     ks = _solver_keys()
@@ -532,6 +616,30 @@ def handle_message(msg):
             send(cid, f"➕ Đã thêm. Tổng: {len(state['targets'])}")
         return
 
+    if w == "del_targets":
+        if text.upper() in ("END", "XONG"):
+            send(cid, f"✅ Xong. Còn <b>{len(state['targets'])}</b> target.", kb_main())
+            conv.pop(cid, None)
+            return
+        đã, không = xoá_target(text)
+        msg = f"🗑 Đã xoá {len(đã)}" + (": " + ", ".join(đã[:10]) if đã else "") + f"\nCòn <b>{len(state['targets'])}</b> target."
+        if không: msg += "\n❌ Không thấy: " + ", ".join(không[:10])
+        msg += "\nGửi tiếp để xoá nữa, hoặc gõ <b>END</b>."
+        send(cid, msg)
+        return
+
+    if w == "del_solver_keys":
+        if text.upper() in ("END", "XONG"):
+            send(cid, f"✅ Xong. Còn <b>{len(_solver_keys())}</b> key.", kb_main())
+            conv.pop(cid, None)
+            return
+        đã, không = xoá_key_solver(text)
+        msg = f"🗑 Đã xoá {len(đã)} key" + (": " + ", ".join(_mask_key(k) for k in đã[:10]) if đã else "")
+        if không: msg += "\n❌ Không thấy: " + ", ".join(không[:10])
+        msg += f"\nCòn <b>{len(_solver_keys())}</b> key. Gửi tiếp hoặc gõ <b>END</b>."
+        send(cid, msg)
+        return
+
     if w == "add_proxies":
         if text.upper() == "END":
             send(cid, f"✅ Đã thêm. Tổng: {len(state['proxies'])} proxy", kb_main())
@@ -618,14 +726,27 @@ def handle_callback(cb):
 
     elif data == "targets":
         ack(cb_id)
+        edit(cid, mid, targets_screen_text(), kb_targets())
+
+    elif data.startswith("tgt_del:"):
+        try: i = int(data.split(":", 1)[1])
+        except ValueError: ack(cb_id, "Lỗi"); return
         t = state["targets"]
-        txt = f"📋 <b>Targets ({len(t)})</b>\n\n" + ("\n".join(f"• {x}" for x in t[:20]) or "(trống)")
-        if len(t) > 20: txt += f"\n... +{len(t)-20}"
-        kb = [
-            [{"text": "➕ Thêm", "callback_data": "tgt_add"}, {"text": "🗑 Xoá hết", "callback_data": "tgt_clear"}],
-            [{"text": "🔙 Quay lại", "callback_data": "main"}],
-        ]
-        edit(cid, mid, txt, kb)
+        if 0 <= i < len(t):
+            x = t.pop(i)
+            state["next_at"].pop(x, None)
+            save_state()
+            ack(cb_id, f"Đã xoá {x}"[:190])
+        else:
+            ack(cb_id, "Không tìm thấy target")
+        edit(cid, mid, targets_screen_text(), kb_targets())
+
+    elif data == "tgt_del_manual":
+        conv[cid] = {"waiting": "del_targets", "data": {}}
+        ack(cb_id)
+        edit(cid, mid,
+             "🗑 <b>Xoá lẻ target</b>\n\nGửi username / link cần xoá (nhiều cái thì mỗi dòng 1 cái).\nXong gõ <b>END</b>.",
+             [[{"text": "🔙 Huỷ", "callback_data": "main"}]])
 
     elif data == "tgt_add":
         conv[cid] = {"waiting": "add_targets", "data": {}}
@@ -690,6 +811,32 @@ def handle_callback(cb):
         ack(cb_id, "Đang kiểm tra...")
         ok, res = solver_balance()
         edit(cid, mid, solver_screen_text(ok, res), kb_solver())
+
+    elif data.startswith("key_del:"):
+        try: i = int(data.split(":", 1)[1])
+        except ValueError: ack(cb_id, "Lỗi"); return
+        with key_lock:
+            ks = _solver_keys()
+            if not (0 <= i < len(ks)):
+                ack(cb_id, "Không tìm thấy key"); return
+            k = ks.pop(i)
+            _key_dead().pop(k, None)
+            if state.get("solver_key") == k:
+                còn = [x for x in ks if x not in _key_dead()]
+                state["solver_key"] = còn[0] if còn else (ks[0] if ks else "")
+            save_state()
+        ack(cb_id, f"Đã xoá key {_mask_key(k)}")
+        ok, res = solver_balance()
+        edit(cid, mid, solver_screen_text(ok, res), kb_solver())
+
+    elif data == "key_del_manual":
+        conv[cid] = {"waiting": "del_solver_keys", "data": {}}
+        ack(cb_id)
+        edit(cid, mid,
+             "🗑 <b>Xoá lẻ key SolverCF</b>\n\n"
+             "Gửi số thứ tự (vd: 2) hoặc key cần xoá — nhiều cái thì cách nhau bằng dấu cách / xuống dòng.\n"
+             "Xong gõ <b>END</b>.",
+             [[{"text": "🔙 Huỷ", "callback_data": "main"}]])
 
     elif data == "solver_add":
         conv[cid] = {"waiting": "add_solver_keys", "data": {}}
