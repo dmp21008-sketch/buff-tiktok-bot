@@ -34,26 +34,6 @@ DỊCH_VỤ = {
     "comments":  ("comments",  "/free-tiktok-comments",    "videoDetails",   "comments",  "video", "Tăng Comment"),
 }
 
-# ================== LEOFAME API (nguồn buff phụ, free) ==================
-LEO_BASE = "https://leofame.com"
-LEO_TZ = "UTC+07:00"
-LEO_QTY = 20
-LEO_PAGES = {
-    "tiktok-fl":    ("/free-tiktok-followers", "TikTok Username",  "user"),
-    "tiktok-likes": ("/free-tiktok-likes",     "TikTok Post Link", "link"),
-    "tiktok-views": ("/free-tiktok-views",     "TikTok Post Link", "link"),
-}
-LEO_TỪ_DỊCH_VỤ = {
-    "followers": "tiktok-fl",
-    "likes":     "tiktok-likes",
-    "views":     "tiktok-views",
-}
-LEO_HEADERS = {
-    "User-Agent": UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9,vi;q=0.8",
-}
-
 # ================== STATE (persistent disk) ==================
 STATE_FILE = os.path.join(DATA_DIR, "bot_state.json")
 state = {}
@@ -70,7 +50,6 @@ def load_state():
     if not isinstance(state["key_dead"], dict): state["key_dead"] = {}
     _migrate_keys()
     state.setdefault("service", "followers")
-    state.setdefault("source", "main")
     state.setdefault("targets", [])
     state.setdefault("proxies", [])
     state.setdefault("next_at", {})
@@ -333,102 +312,6 @@ def chạy_1(dịch_vụ_key, target_gốc, proxy_line):
     if r2.status_code == 200: return True, r2.text[:100]
     return False, f"process HTTP {r2.status_code}: {r2.text[:120]}"
 
-# ---------- LeoFame API (free, không cần SolverCF) ----------
-def _leo_token(sess, path):
-    headers = dict(LEO_HEADERS)
-    headers["Referer"] = LEO_BASE + path
-    r = sess.get(LEO_BASE + path, headers=headers, timeout=30, verify=False)
-    html = r.text or ""
-    m = (re.search(r'name="token"\s+value="([0-9a-fA-F]+)"', html)
-         or re.search(r"var token\s*=\s*'([0-9a-fA-F]+)'", html)
-         or re.search(r'"token"\s*:\s*"([0-9a-fA-F]+)"', html))
-    if not m:
-        raise RuntimeError("không tìm thấy token (có thể bị Cloudflare chặn, HTTP %s)" % r.status_code)
-    return m.group(1)
-
-def _leo_submit(sess, leo_key, link, quantity=LEO_QTY):
-    path, label, kind = LEO_PAGES[leo_key]
-    link = (link or "").strip()
-    if kind == "user":
-        m = re.search(r'tiktok\.com/@([A-Za-z0-9._]+)', link)
-        link = m.group(1) if m else link.lstrip("@")
-    if not link:
-        return {"error": "Thiếu " + label}
-    token = _leo_token(sess, path)
-    data = {
-        "token": token,
-        "timezone_offset": LEO_TZ,
-        "timezone_offset_2": "abcd",
-        "free_link": link,
-        "quantity": str(quantity),
-    }
-    headers = dict(LEO_HEADERS)
-    headers.update({
-        "X-Requested-With": "XMLHttpRequest",
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Referer": LEO_BASE + path,
-        "Origin": LEO_BASE,
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    })
-    r = sess.post(LEO_BASE + path + "?api=1&vip=1", data=data, headers=headers,
-                  timeout=40, verify=False)
-    try:
-        return r.json()
-    except Exception:
-        return {"error": (r.text or "")[:200], "http": r.status_code}
-
-def chạy_1_leo(dịch_vụ_key, target_gốc, proxy_line):
-    leo_key = LEO_TỪ_DỊCH_VỤ.get(dịch_vụ_key)
-    if not leo_key:
-        return False, "LeoFame không hỗ trợ loại này"
-    sess = requests.Session()
-    sess.trust_env = False
-    sess.verify = False
-    sess.headers.update(dict(LEO_HEADERS))
-    if proxy_line:
-        proxy = _parse_proxy(proxy_line)
-        if proxy:
-            proxy_http, _ = _sticky(proxy, "%08x" % random.getrandbits(32))
-            sess.proxies = {"http": proxy_http, "https": proxy_http}
-    try:
-        res = _leo_submit(sess, leo_key, target_gốc)
-    except Exception as e:
-        return False, f"LeoFame: {type(e).__name__}: {str(e)[:120]}"
-    if isinstance(res, dict) and res.get("success"):
-        return True, "LeoFame OK: " + json.dumps(res, ensure_ascii=False)[:120]
-    if isinstance(res, dict) and res.get("error"):
-        return False, "LeoFame: " + str(res.get("error"))[:150]
-    return False, "LeoFame phản hồi lạ: " + json.dumps(res, ensure_ascii=False)[:150]
-
-def _nguồn_api():
-    s = state.get("source") or "main"
-    return s if s in ("main", "leo", "auto") else "main"
-
-def _nguồn_label():
-    return {
-        "main": "TikTokFollowers",
-        "leo":  "LeoFame (free)",
-        "auto": "Auto (Leo → TikTokFollowers)",
-    }.get(_nguồn_api(), "TikTokFollowers")
-
-def chạy_tổng(dịch_vụ_key, target_gốc, proxy_line):
-    src = _nguồn_api()
-    if src == "leo":
-        return chạy_1_leo(dịch_vụ_key, target_gốc, proxy_line)
-    if src == "main":
-        return chạy_1(dịch_vụ_key, target_gốc, proxy_line)
-    # auto: thử LeoFame (free) trước, lỗi/không hỗ trợ thì quay về luồng cũ
-    ghi_chú_leo = ""
-    if dịch_vụ_key in LEO_TỪ_DỊCH_VỤ:
-        ok, note = chạy_1_leo(dịch_vụ_key, target_gốc, proxy_line)
-        if ok: return ok, note
-        ghi_chú_leo = note
-    if proxy_line and state.get("solver_key"):
-        ok, note = chạy_1(dịch_vụ_key, target_gốc, proxy_line)
-        if ok or not ghi_chú_leo: return ok, note
-        return False, ghi_chú_leo + " | " + note
-    return False, ghi_chú_leo or "thiếu proxy/key cho luồng TikTokFollowers"
-
 # ================== WORKER ==================
 worker_thread = None
 worker_stop = threading.Event()
@@ -439,9 +322,8 @@ def start_worker():
     if worker_thread and worker_thread.is_alive() and not worker_stop.is_set():
         return False, "Đang chạy rồi"
     if not state["targets"]: return False, "Chưa có target — vào 📋 Targets thêm"
-    if _nguồn_api() == "main":
-        if not state["proxies"]: return False, "Chưa có proxy — vào 🌐 Proxy thêm"
-        if not state.get("solver_key"): return False, "Chưa có key SolverCF — vào 🔑 Solver key"
+    if not state["proxies"]: return False, "Chưa có proxy — vào 🌐 Proxy thêm"
+    if not state.get("solver_key"): return False, "Chưa có key SolverCF — vào 🔑 Solver key"
     worker_stop.clear()
     stats["ok"] = 0; stats["fail"] = 0; stats["current"] = ""
     worker_thread = threading.Thread(target=_worker, daemon=True)
@@ -469,11 +351,9 @@ def _worker():
             continue
         target = avail[0]
         stats["current"] = target
-        proxies = state["proxies"]
-        proxy = proxies[idx % len(proxies)] if proxies else None
-        idx += 1
+        proxy = state["proxies"][idx % len(state["proxies"])]; idx += 1
         try:
-            ok, note = chạy_tổng(state["service"], target, proxy)
+            ok, note = chạy_1(state["service"], target, proxy)
         except Exception as e:
             ok, note = False, f"{type(e).__name__}: {e}"
         if ok:
@@ -524,7 +404,7 @@ def kb_main():
         [{"text": "🔥 Buff 1 acc", "callback_data": "one"}, {"text": "📊 Trạng thái", "callback_data": "status"}],
         [{"text": "📋 Targets", "callback_data": "targets"}, {"text": "🌐 Proxy", "callback_data": "proxies"}],
         [{"text": "🔑 Solver key", "callback_data": "solver"}, {"text": "📜 Log", "callback_data": "log"}],
-        [{"text": "🎯 Đổi loại buff", "callback_data": "service"}, {"text": "⚙️ Nguồn API", "callback_data": "source"}],
+        [{"text": "🎯 Đổi loại buff", "callback_data": "service"}],
     ]
 
 def menu_text():
@@ -536,7 +416,6 @@ def menu_text():
         f"──────────────────\n"
         f"Trạng thái : <b>{run}</b>\n"
         f"Loại buff  : <b>{svc_short}</b>\n"
-        f"Nguồn API  : <b>{_nguồn_label()}</b>\n"
         f"Đã buff    : ✅ {stats['ok']} | ❌ {stats['fail']}\n"
         f"Hiện tại   : {stats['current'] or '—'}\n"
         f"SolverCF   : 💰 ${bal:.4f} (~{int(bal/0.0009)} token)\n"
@@ -558,16 +437,6 @@ def kb_solver():
     return [
         [{"text": "➕ Thêm key", "callback_data": "solver_add"}],
         [{"text": "✏️ Đổi key", "callback_data": "solver_set"}, {"text": "🔁 Key kế", "callback_data": "solver_next"}],
-        [{"text": "🔙 Quay lại", "callback_data": "main"}],
-    ]
-
-def kb_source():
-    cur = _nguồn_api()
-    def mark(s): return "✅ " if cur == s else ""
-    return [
-        [{"text": mark("main") + "TikTokFollowers (cũ)", "callback_data": "src:main"}],
-        [{"text": mark("leo") + "LeoFame (free)", "callback_data": "src:leo"}],
-        [{"text": mark("auto") + "Auto: Leo → TikTokFollowers", "callback_data": "src:auto"}],
         [{"text": "🔙 Quay lại", "callback_data": "main"}],
     ]
 
@@ -704,24 +573,6 @@ def handle_callback(cb):
         ack(cb_id)
         edit(cid, mid, "🎯 <b>Chọn loại buff cho worker treo</b>:", kb_service())
 
-    elif data == "source":
-        ack(cb_id)
-        edit(cid, mid,
-             "⚙️ <b>Chọn nguồn API cho buff</b>\n\n"
-             "• <b>TikTokFollowers</b>: luồng cũ, cần SolverCF + proxy\n"
-             "• <b>LeoFame</b>: API free, không cần SolverCF (follow/like/view)\n"
-             "• <b>Auto</b>: thử LeoFame trước, lỗi thì quay về luồng cũ\n\n"
-             f"Đang dùng: <b>{_nguồn_label()}</b>",
-             kb_source())
-
-    elif data.startswith("src:"):
-        s = data.split(":", 1)[1]
-        if s not in ("main", "leo", "auto"):
-            ack(cb_id); return
-        state["source"] = s; save_state()
-        ack(cb_id, "Đã chọn " + _nguồn_label())
-        edit(cid, mid, menu_text(), kb_main())
-
     elif data == "one":
         conv[cid] = {"waiting": "buff_one_target", "data": {"service": None, "target": None}}
         ack(cb_id)
@@ -744,14 +595,12 @@ def handle_callback(cb):
         ack(cb_id, "Đang chạy...")
         edit(cid, mid, f"⏳ Đang buff <b>{target}</b>\nLoại: {DỊCH_VỤ[svc][5]}\nChờ ~20s...", None)
         def run_now():
-            if _nguồn_api() == "main":
-                if not state["proxies"]:
-                    send(cid, "❌ Chưa có proxy. Vào 🌐 Proxy thêm", kb_main()); return
-                if not state.get("solver_key"):
-                    send(cid, "❌ Chưa có key SolverCF. Vào 🔑 Solver key", kb_main()); return
-            proxy = state["proxies"][0] if state["proxies"] else None
+            if not state["proxies"]:
+                send(cid, "❌ Chưa có proxy. Vào 🌐 Proxy thêm", kb_main()); return
+            if not state.get("solver_key"):
+                send(cid, "❌ Chưa có key SolverCF. Vào 🔑 Solver key", kb_main()); return
             try:
-                ok, note = chạy_tổng(svc, target, proxy)
+                ok, note = chạy_1(svc, target, state["proxies"][0])
             except Exception as e:
                 ok, note = False, f"{type(e).__name__}: {e}"
             if ok:
